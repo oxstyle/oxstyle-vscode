@@ -37,6 +37,8 @@ test('contributes only oxstyle settings, commands and problem matchers', () => {
   for (const key of properties) assert.match(key, /^oxstyle\./)
   assert.equal(pkg.contributes.configuration.properties['oxstyle.serverPath']?.type, 'string')
   assert.equal(pkg.contributes.configuration.properties['oxstyle.serverPath']?.default, '')
+  assert.equal(pkg.contributes.configuration.properties['oxstyle.useExecPath']?.type, 'boolean')
+  assert.equal(pkg.contributes.configuration.properties['oxstyle.useExecPath']?.default, false)
 
   for (const command of pkg.contributes.commands) {
     assert.match(command.command, /^oxstyle\./)

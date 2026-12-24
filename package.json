@@ -91,7 +91,13 @@
             "null"
           ],
           "default": null,
-          "markdownDescription": "The location of the Node.js binary used when launching an installed `oxstyle` package from the workspace, Yarn PnP or a global install. The native oxstyle binary does not require Node.js."
+          "markdownDescription": "The location of the Node.js binary used when launching an installed `oxstyle` package from the workspace, Yarn PnP or a global install. Ignored when `oxstyle.useExecPath` is enabled. The native oxstyle binary does not require Node.js."
+        },
+        "oxstyle.useExecPath": {
+          "scope": "window",
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Use the extension host executable (Electron's bundled Node.js) as the JavaScript runtime for installed `oxstyle` packages instead of a system Node.js installation."
         },
         "oxstyle.execArgv": {
           "scope": "machine-overridable",

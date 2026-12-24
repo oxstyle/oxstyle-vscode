@@ -32,7 +32,7 @@ The extension starts a server in this order:
 5. A globally installed `oxstyle` package from npm, pnpm or bun.
 6. `oxstyle` on `PATH`.
 
-For npm packages, `oxstyle.runtime` selects the Node.js binary and `oxstyle.execArgv` adds Node.js arguments. Native executables do not need Node.js.
+For npm packages, `oxstyle.runtime` selects the Node.js binary and `oxstyle.execArgv` adds Node.js arguments. Set `oxstyle.useExecPath` to use VS Code's embedded Node.js instead of system `node`. Native executables do not need Node.js. Path settings support `${workspaceFolder}`, `${userHome}` and `${env:NAME}`.
 
 ## Configure
 

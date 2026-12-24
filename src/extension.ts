@@ -1,3 +1,6 @@
+import * as path from 'node:path'
+import process from 'node:process'
+
 import * as vscode from 'vscode'
 import { LanguageClient, State } from 'vscode-languageclient/node'
 import type { LanguageClientOptions } from 'vscode-languageclient/node'
@@ -37,6 +40,7 @@ interface ClientLifecycle {
 
 interface RestartSettings {
   runtime: string | null
+  useExecPath: boolean
   execArgv: string[] | null
   serverPath: string
   logLevel: ServerLogLevel | undefined
@@ -93,17 +97,26 @@ function workspaceFolderPaths(): string[] {
   return (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath)
 }
 
+async function workspacePackageJsonDirs(): Promise<string[]> {
+  if (!vscode.workspace.workspaceFolders?.length) return []
+  const files = await vscode.workspace.findFiles('**/package.json', '**/node_modules/**')
+  return files.map((file) => path.dirname(file.fsPath))
+}
+
 async function createClient(): Promise<LanguageClient> {
   if (!extensionContext) throw new Error('oxstyle extension is not activated')
   if (!outputChannel) throw new Error('oxstyle output channel is unavailable')
 
   const settings = configuration()
   const shellEnv = await getShellEnv(process.env)
+  const packageJsonDirs = await workspacePackageJsonDirs()
   const launch = await resolveServer({
     extensionPath: extensionContext.extensionPath,
     workspaceFolders: workspaceFolderPaths(),
+    packageJsonDirs,
     serverPath: settings.get<string>('serverPath', ''),
     runtime: settings.get<string | null>('runtime', null),
+    useExecPath: settings.get<boolean>('useExecPath', false),
     execArgv: settings.get<string[] | null>('execArgv', null),
     logLevel: parseLogLevel(settings.get('logLevel', 'info')),
     env: shellEnv,
@@ -360,6 +373,7 @@ function nextRestartSettings(): RestartSettings {
   const settings = configuration()
   return {
     runtime: settings.get<string | null>('runtime', null),
+    useExecPath: settings.get<boolean>('useExecPath', false),
     execArgv: settings.get<string[] | null>('execArgv', null),
     serverPath: settings.get<string>('serverPath', ''),
     logLevel: parseLogLevel(settings.get('logLevel', 'info')),
@@ -371,6 +385,7 @@ function sameRestartSettings(left: RestartSettings, right: RestartSettings): boo
   const rightArgv = right.execArgv
   return (
     left.runtime === right.runtime &&
+    left.useExecPath === right.useExecPath &&
     left.serverPath === right.serverPath &&
     left.logLevel === right.logLevel &&
     (leftArgv === rightArgv ||
@@ -405,6 +420,7 @@ async function applyEnableChange(): Promise<void> {
 function restartSettingsAffected(event: vscode.ConfigurationChangeEvent): boolean {
   return (
     event.affectsConfiguration(`${SETTINGS_SECTION}.runtime`) ||
+    event.affectsConfiguration(`${SETTINGS_SECTION}.useExecPath`) ||
     event.affectsConfiguration(`${SETTINGS_SECTION}.execArgv`) ||
     event.affectsConfiguration(`${SETTINGS_SECTION}.serverPath`) ||
     event.affectsConfiguration(`${SETTINGS_SECTION}.logLevel`)
