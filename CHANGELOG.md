@@ -1,5 +1,11 @@
 # Change Log
 
+## 0.4.0
+
+### Minor Changes
+
+- [`e5b2808`](https://github.com/oxstyle/oxstyle-vscode/commit/e5b2808a4ac8fc54a7175c473cb4ea519dfc2437) Thanks [@outslept](https://github.com/outslept)! - Ship one universal VSIX without bundled server binaries. Resolve `oxstyle` from workspace npm packages, Yarn PnP, a sibling checkout build, global npm packages or `PATH`, and document the install options and resolution order.
+
 ## 0.3.0
 
 ### Minor Changes
