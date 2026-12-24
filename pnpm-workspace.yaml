@@ -1,0 +1,14 @@
+minimumReleaseAgeExclude:
+  - oxstyle-napi-darwin-arm64@0.3.0
+  - oxstyle-napi-darwin-x64@0.3.0
+  - oxstyle-napi-linux-arm64-gnu@0.3.0
+  - oxstyle-napi-linux-arm64-musl@0.3.0
+  - oxstyle-napi-linux-x64-gnu@0.3.0
+  - oxstyle-napi-linux-x64-musl@0.3.0
+  - oxstyle-napi-win32-arm64-msvc@0.3.0
+  - oxstyle-napi-win32-x64-msvc@0.3.0
+  - oxstyle@0.3.0
+
+allowBuilds:
+  '@vscode/vsce-sign': true
+  esbuild: true
