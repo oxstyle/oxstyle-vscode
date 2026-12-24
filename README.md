@@ -92,6 +92,12 @@ The extension finds the sibling checkout at `../oxstyle/target/release/oxstyle` 
 
 The extension uses the same native server as `oxstyle --lsp`. JavaScript and TypeScript configuration files are evaluated through Node.js when available. JavaScript plugins, custom syntax modules and processors are not executed.
 
+## Release
+
+Run the **Prepare Release** workflow from the Actions tab with the next version and an optional pre-release flag. It bumps `version` in `package.json` and opens a release pull request. Merging that pull request triggers the **Release** workflow, which packages the universal VSIX, publishes it to the VS Code Marketplace and Open VSX, and creates a GitHub Release.
+
+Publishing uses GitHub OIDC trusted publishing through the `vscode-marketplace` and `open-vsx` environments.
+
 ## License
 
 MIT
