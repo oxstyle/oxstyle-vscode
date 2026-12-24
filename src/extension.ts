@@ -65,6 +65,7 @@ const documentStatuses = new Map<string, number>()
 const disposables: vscode.Disposable[] = []
 let restartSnapshot: RestartSettings | undefined
 let lockfileRestartTimer: ReturnType<typeof setTimeout> | undefined
+let cachedWorkspacePackageJsonDirs: Promise<string[]> | undefined
 
 function configuration(scope?: vscode.ConfigurationScope | null): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration(SETTINGS_SECTION, scope)
@@ -99,13 +100,18 @@ function workspaceFolderPaths(): string[] {
 
 async function workspacePackageJsonDirs(): Promise<string[]> {
   if (!vscode.workspace.workspaceFolders?.length) return []
-  const files = await vscode.workspace.findFiles('**/package.json', '**/node_modules/**')
-  return files.map((file) => path.dirname(file.fsPath))
+  cachedWorkspacePackageJsonDirs ??= Promise.resolve(
+    vscode.workspace.findFiles('**/package.json', '**/node_modules/**'),
+  ).then((files) => files.map((file) => path.dirname(file.fsPath)))
+  return cachedWorkspacePackageJsonDirs
 }
 
 async function createClient(): Promise<LanguageClient> {
   if (!extensionContext) throw new Error('oxstyle extension is not activated')
   if (!outputChannel) throw new Error('oxstyle output channel is unavailable')
+  if (!vscode.workspace.isTrusted) {
+    throw new Error('oxstyle requires a trusted workspace to launch its language server.')
+  }
 
   const settings = configuration()
   const shellEnv = await getShellEnv(process.env)
@@ -489,6 +495,7 @@ function registerConfigurationHandlers(): void {
     if (lockfileRestartTimer) clearTimeout(lockfileRestartTimer)
     lockfileRestartTimer = setTimeout(() => {
       lockfileRestartTimer = undefined
+      cachedWorkspacePackageJsonDirs = undefined
       void restartClient()
     }, 1_000)
   }

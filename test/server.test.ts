@@ -92,6 +92,22 @@ test('runs Windows executables through a shell', async () => {
   assert.equal(result.options.shell, true)
 })
 
+test('resolves a configured Windows executable without the exe suffix', async () => {
+  const folder = path.resolve('workspace')
+  const expected = path.join(folder, 'bin', 'oxstyle.exe')
+  const result = await resolveServer({
+    extensionPath: path.resolve('extension'),
+    workspaceFolders: [folder],
+    serverPath: '${workspaceFolder}/bin/oxstyle',
+    platform: 'win32',
+    exists: (candidate) => candidate === expected,
+  })
+  assert.ok(!isServerError(result))
+  assert.equal(result.kind, 'executable')
+  assert.equal(result.command, `"${expected}"`)
+  assert.equal(result.options.shell, true)
+})
+
 test('resolves a configured JavaScript module with runtime and execArgv', async () => {
   const folder = path.resolve('workspace')
   const script = path.join(folder, 'server.mjs')

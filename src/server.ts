@@ -431,6 +431,7 @@ type ConfiguredTarget =
 function classifyConfiguredTarget(
   expanded: string,
   folder: string,
+  platform: NodeJS.Platform,
   exists: (candidate: string) => boolean,
 ): ConfiguredTarget {
   const resolved = path.resolve(folder, expanded)
@@ -439,6 +440,12 @@ function classifyConfiguredTarget(
     return { kind: 'command', name: expanded }
   }
   if (!exists(resolved)) {
+    if (platform === 'win32' && !resolved.toLowerCase().endsWith('.exe')) {
+      const executable = `${resolved}.exe`
+      if (exists(executable)) {
+        return { kind: 'executable', path: executable }
+      }
+    }
     return { kind: 'missing', configured: expanded }
   }
   if (/\.(?:c|m)?js$/i.test(resolved)) {
@@ -469,9 +476,10 @@ function configuredLaunch(
   input: ResolveServerInput,
   cwd: string | undefined,
   folder: string,
+  platform: NodeJS.Platform,
   exists: (candidate: string) => boolean,
 ): ServerResolution {
-  const target = classifyConfiguredTarget(expanded, folder, exists)
+  const target = classifyConfiguredTarget(expanded, folder, platform, exists)
   return launchConfiguredTarget(target, input, cwd)
 }
 
@@ -525,6 +533,7 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
       normalizedInput,
       cwd,
       folder,
+      platform,
       exists,
     )
   }
