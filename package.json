@@ -356,6 +356,7 @@
     "changeset": "changeset",
     "watch": "node scripts/build.ts --watch",
     "test": "node scripts/test.ts",
+    "test:integration": "node scripts/test-integration.ts",
     "vscode:prepublish": "node scripts/build.ts --minify",
     "typecheck": "tsc --noEmit",
     "version": "changeset version"
@@ -368,9 +369,11 @@
     "@changesets/cli": "3.2.0",
     "@types/node": "^22.0.0",
     "@types/vscode": "1.91.0",
+    "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "ovsx": "1.5.0",
+    "oxstyle": "0.3.0",
     "typescript": "6.0.3"
   }
 }

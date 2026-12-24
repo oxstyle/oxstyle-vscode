@@ -1,5 +1,7 @@
 node_modules/
 dist/
 test-dist/
+test-integration-out/
 dist-vsix/
+.vscode-test/
 *.vsix

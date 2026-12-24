@@ -76,8 +76,11 @@ From this repository:
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm run typecheck
 pnpm test
+pnpm run test:integration
 pnpm run build
 ```
+
+The integration test launches a real VS Code instance against `test/fixtures/workspace` and starts the workspace-installed `oxstyle` package.
 
 For local testing, clone the core [`oxstyle`](https://github.com/oxstyle/oxstyle) checkout next to this repository and build the server, then press `F5` in VS Code:
 
