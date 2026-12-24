@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import process from 'node:process'
@@ -152,6 +152,7 @@ test('ignores an unsafe configured server path and falls through', async () => {
     platform: hostPlatform,
     exists: (candidate) => candidate === pathBin,
     globalNodeModules: () => undefined,
+    resolvePackageBin: () => undefined,
   })
   assert.ok(!isServerError(result))
   assert.equal(result.kind, 'executable')
@@ -304,6 +305,7 @@ test('resolves a Yarn PnP package by loading the PnP API', async () => {
       platform: 'linux',
       nodePath: '/node',
       env: {},
+      exists: existsSync,
     })
     assert.ok(!isServerError(result))
     assert.equal(result.kind, 'node')
@@ -382,33 +384,33 @@ test('resolves a global package through package bin resolution', async () => {
   assert.equal(fromGlobal.options.cwd, folder)
 })
 
-test('finds a Yarn PnP project from a parent directory', () => {
+test('finds a Yarn PnP project from a parent directory', async () => {
   const repo = path.resolve('repo')
   const folder = path.join(repo, 'packages', 'app')
   const pnpPath = path.join(repo, '.pnp.cjs')
   const pnpJsPath = path.join(repo, '.pnp.js')
   const loaderPath = path.join(repo, '.pnp.loader.mjs')
   assert.deepEqual(
-    findYarnPnpProject(
+    await findYarnPnpProject(
       [folder],
       (candidate) => candidate === pnpPath || candidate === loaderPath,
     ),
     { pnpPath, loaderPath, folder },
   )
   assert.deepEqual(
-    findYarnPnpProject(
+    await findYarnPnpProject(
       [folder],
       (candidate) => candidate === pnpJsPath || candidate === loaderPath,
     ),
     { pnpPath: pnpJsPath, loaderPath, folder },
   )
   assert.equal(
-    findYarnPnpProject([folder], (candidate) => candidate === pnpPath),
+    await findYarnPnpProject([folder], (candidate) => candidate === pnpPath),
     undefined,
   )
 })
 
-test('finds a development server binary in a sibling checkout', () => {
+test('finds a development server binary in a sibling checkout', async () => {
   const extensionPath = path.resolve('repo', 'oxstyle-vscode')
   const devCandidates = devServerCandidates(extensionPath, hostPlatform)
   assert.equal(
@@ -416,7 +418,7 @@ test('finds a development server binary in a sibling checkout', () => {
     path.join(path.resolve('repo'), 'oxstyle', 'target', 'release', exe),
   )
   assert.equal(
-    findDevServer(extensionPath, hostPlatform, (candidate) => candidate === devCandidates[0]),
+    await findDevServer(extensionPath, hostPlatform, (candidate) => candidate === devCandidates[0]),
     devCandidates[0],
   )
 })

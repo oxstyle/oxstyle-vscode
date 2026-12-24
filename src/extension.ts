@@ -98,6 +98,19 @@ function workspaceFolderPaths(): string[] {
   return (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath)
 }
 
+async function fileExists(candidate: string): Promise<boolean> {
+  try {
+    const stat = await vscode.workspace.fs.stat(vscode.Uri.file(candidate))
+    if ((stat.type & vscode.FileType.File) !== 0) return true
+    return (
+      (stat.type & vscode.FileType.SymbolicLink) !== 0 &&
+      (stat.type & vscode.FileType.Directory) === 0
+    )
+  } catch {
+    return false
+  }
+}
+
 async function workspacePackageJsonDirs(): Promise<string[]> {
   if (!vscode.workspace.workspaceFolders?.length) return []
   cachedWorkspacePackageJsonDirs ??= Promise.resolve(
@@ -128,6 +141,7 @@ async function createClient(): Promise<LanguageClient> {
     env: shellEnv,
     platform: process.platform,
     trusted: vscode.workspace.isTrusted,
+    exists: fileExists,
   })
   if (isServerError(launch)) throw new Error(launch.error)
 
