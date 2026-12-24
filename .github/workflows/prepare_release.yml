@@ -1,0 +1,60 @@
+name: Prepare Release
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        required: true
+        description: Version to release (e.g., 0.4.0)
+      pre-release:
+        type: boolean
+        required: false
+        default: false
+        description: Publish as pre-release (not tagged as latest)
+
+jobs:
+  prepare:
+    name: Prepare Release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Update version in package.json
+        env:
+          NEW_VERSION: ${{ inputs.version }}
+        run: |
+          npm pkg set version="${NEW_VERSION}"
+
+      - name: Create release pull request
+        id: pull-request
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: "release: v${{ inputs.version }}${{ inputs.pre-release && ' [pre-release]' || '' }}"
+          title: "release: v${{ inputs.version }}${{ inputs.pre-release && ' (pre-release)' || '' }}"
+          branch: release/v${{ inputs.version }}
+          base: main
+          delete-branch: true
+          assignees: outslept
+          body: |
+            ## Release v${{ inputs.version }}
+
+            ${{ inputs.pre-release && 'This is a **pre-release** version.' || '' }}
+
+            Merging this PR will trigger the release workflow.
+
+      - name: Trigger CI on the release branch
+        if: steps.pull-request.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: release/v${{ inputs.version }}
+        run: gh workflow run ci.yml --ref "$BRANCH"
