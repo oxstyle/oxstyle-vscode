@@ -21,6 +21,9 @@ export const WATCH_PATTERNS = [
   '**/.stylelintignore',
 ]
 
+export const LOCKFILE_WATCH_PATTERN =
+  '**/{package-lock.json,yarn.lock,bun.lockb,bun.lock,pnpm-lock.yaml}'
+
 /**
  * Documents the client sends to the language server.
  *

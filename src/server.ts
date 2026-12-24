@@ -1,10 +1,12 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import * as path from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
 import type { Executable } from 'vscode-languageclient/node'
+
+import { runCommand } from './runCommand.ts'
 
 /** Arguments every launched server executable or module receives. */
 export const SERVER_ARGS = ['--lsp']
@@ -23,6 +25,7 @@ export function parseLogLevel(value: unknown): ServerLogLevel | undefined {
 export interface ServerLaunchOptions {
   env: NodeJS.ProcessEnv
   cwd?: string
+  shell?: boolean
 }
 
 export interface ServerLaunch {
@@ -44,6 +47,8 @@ export interface ServerError {
 
 export type ServerResolution = ServerLaunch | ServerError
 
+type MaybePromise<T> = T | Promise<T>
+
 /**
  * Inputs for {@link resolveServer}.
  *
@@ -63,9 +68,12 @@ export interface ResolveServerInput {
   platform?: NodeJS.Platform
   cwd?: string
   nodePath?: string
+  trusted?: boolean
   exists?: (candidate: string) => boolean
-  globalNodeModules?: () => string | undefined
-  resolveYarnPnp?: (context: PnpResolutionContext) => string | undefined
+  globalNodeModules?: (
+    env: NodeJS.ProcessEnv,
+  ) => MaybePromise<string | readonly string[] | undefined>
+  resolveYarnPnp?: (context: PnpResolutionContext) => MaybePromise<string | undefined>
 }
 
 export function isServerError(result: ServerResolution): result is ServerError {
@@ -154,12 +162,16 @@ export function findYarnPnpProject(
 ): YarnPnpProject | undefined {
   for (const folder of folders) {
     if (typeof folder !== 'string' || folder.length === 0) continue
+    let foundPnp = false
     for (const directory of ancestorDirectories(folder)) {
-      const pnpPath = path.join(directory, '.pnp.cjs')
-      if (!exists(pnpPath)) continue
-      const loaderPath = path.join(directory, '.pnp.loader.mjs')
-      if (exists(loaderPath)) return { pnpPath, loaderPath, folder }
-      break
+      for (const name of ['.pnp.cjs', '.pnp.js']) {
+        const pnpPath = path.join(directory, name)
+        if (!exists(pnpPath)) continue
+        foundPnp = true
+        const loaderPath = path.join(directory, '.pnp.loader.mjs')
+        if (exists(loaderPath)) return { pnpPath, loaderPath, folder }
+      }
+      if (foundPnp) break
     }
   }
   return undefined
@@ -186,68 +198,100 @@ export function findDevServer(
   return undefined
 }
 
-function resolveYarnEntry(
+async function resolveYarnEntry(
   context: PnpResolutionContext,
   cwd: string,
-): string | undefined {
-  try {
-    const entry = execFileSync(
-      context.command,
-      [
-        '--require',
-        context.project.pnpPath,
-        '-e',
-        "process.stdout.write(require.resolve('oxstyle'))",
-      ],
-      {
-        cwd,
-        env: context.env,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 10_000,
-        windowsHide: true,
-      },
-    ).trim()
-    return entry || undefined
-  } catch {
-    return undefined
-  }
+): Promise<string | undefined> {
+  const output = await runCommand(
+    context.command,
+    [
+      '--require',
+      context.project.pnpPath,
+      '-e',
+      "process.stdout.write(require.resolve('oxstyle'))",
+    ],
+    {
+      cwd,
+      env: context.env,
+      timeoutMs: 10_000,
+    },
+  )
+  const entry = output?.trim()
+  return entry || undefined
 }
 
-function defaultResolveYarnPnp(context: PnpResolutionContext): string | undefined {
+async function defaultResolveYarnPnp(context: PnpResolutionContext): Promise<string | undefined> {
   const projectRoot = path.dirname(context.project.pnpPath)
   const entry =
-    resolveYarnEntry(context, context.project.folder) ??
+    (await resolveYarnEntry(context, context.project.folder)) ??
     (projectRoot === context.project.folder
       ? undefined
-      : resolveYarnEntry(context, projectRoot))
+      : await resolveYarnEntry(context, projectRoot))
   return entry ? path.join(path.dirname(entry), 'cli.js') : undefined
 }
 
-let cachedGlobalNodeModules: string | null | undefined
+let cachedGlobalNodeModules: Promise<readonly string[]> | undefined
 
-function defaultGlobalNodeModules(): string | undefined {
-  if (cachedGlobalNodeModules !== undefined) {
-    return cachedGlobalNodeModules ?? undefined
+export function clearGlobalNodeModulesCache(): void {
+  cachedGlobalNodeModules = undefined
+}
+
+function expandGlobalRoots(roots: readonly string[]): string[] {
+  const expanded = new Set<string>()
+  for (const rawRoot of roots) {
+    const root = rawRoot.trim()
+    if (!root) continue
+    expanded.add(root)
+    if (!path.basename(root).startsWith('v')) continue
+    try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (entry.isDirectory() || entry.isSymbolicLink()) {
+          expanded.add(path.join(root, entry.name))
+        }
+      }
+    } catch {
+      // Missing or inaccessible pnpm global roots contribute only the root itself.
+    }
   }
-  cachedGlobalNodeModules = null
-  try {
-    const isWindows = process.platform === 'win32'
-    const output = execFileSync(
-      isWindows ? (process.env.ComSpec ?? 'cmd.exe') : 'npm',
-      isWindows ? ['/d', '/s', '/c', 'npm root -g'] : ['root', '-g'],
-      {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 5_000,
-        windowsHide: true,
-      },
-    ).trim()
-    if (output) cachedGlobalNodeModules = output
-  } catch {
-    cachedGlobalNodeModules = null
+  return [...expanded]
+}
+
+function defaultGlobalNodeModules(env: NodeJS.ProcessEnv): Promise<readonly string[]> {
+  cachedGlobalNodeModules ??= discoverGlobalNodeModules(env)
+  return cachedGlobalNodeModules
+}
+
+function packageManagerRootCommand(
+  manager: 'npm' | 'pnpm',
+  env: NodeJS.ProcessEnv,
+): { command: string; args: string[] } {
+  if (process.platform === 'win32') {
+    return {
+      command: env.ComSpec ?? process.env.ComSpec ?? 'cmd.exe',
+      args: ['/d', '/s', '/c', `${manager} root -g`],
+    }
   }
-  return cachedGlobalNodeModules ?? undefined
+  return { command: manager, args: ['root', '-g'] }
+}
+
+async function discoverGlobalNodeModules(env: NodeJS.ProcessEnv): Promise<readonly string[]> {
+  const options = {
+    timeoutMs: 2_000,
+    env,
+  }
+  const npm = packageManagerRootCommand('npm', env)
+  const pnpm = packageManagerRootCommand('pnpm', env)
+  const [npmRoot, pnpmRoot] = await Promise.all([
+    runCommand(npm.command, npm.args, options),
+    runCommand(pnpm.command, pnpm.args, options),
+  ])
+  const home = env.HOME ?? env.USERPROFILE ?? homedir()
+  const bunRoot = path.join(home, '.bun', 'install', 'global', 'node_modules')
+  return expandGlobalRoots(
+    [npmRoot, pnpmRoot, bunRoot].filter(
+      (root): root is string => typeof root === 'string' && root.trim().length > 0,
+    ),
+  )
 }
 
 function normalizeStringList(value: unknown): string[] {
@@ -276,11 +320,19 @@ function executableLaunch(
   input: ResolveServerInput,
   cwd: string | undefined,
 ): ServerLaunch {
+  const isWindows = (input.platform ?? process.platform) === 'win32'
+  const launchCommand = isWindows ? `"${command}"` : command
+  const options = optionsFor(baseEnv(input), cwd)
+  if (isWindows) {
+    // npm, pnpm and Yarn expose Windows package scripts as `.cmd` shims, which
+    // can only be started through a shell.
+    options.shell = true
+  }
   return {
     kind: 'executable',
-    command,
+    command: launchCommand,
     args: [...SERVER_ARGS],
-    options: optionsFor(baseEnv(input), cwd),
+    options,
   }
 }
 
@@ -377,11 +429,15 @@ function configuredLaunch(
  * Picks the first available server in configuration order.
  *
  * Lookup order: configured `serverPath`, workspace npm package, Yarn PnP
- * package, repository development build, global npm package, then `oxstyle`
- * on PATH. A configured path is authoritative: a missing path returns an error
- * instead of falling through.
+ * package, repository development build, global npm/pnpm/bun package, then
+ * `oxstyle` on PATH. A configured path is authoritative: a missing path returns
+ * an error instead of falling through.
  */
-export function resolveServer(input: ResolveServerInput): ServerResolution {
+export async function resolveServer(input: ResolveServerInput): Promise<ServerResolution> {
+  if (input.trusted === false) {
+    return { error: 'oxstyle requires a trusted workspace to launch its language server.' }
+  }
+
   const platform = input.platform ?? process.platform
   const exists = input.exists ?? existsSync
   const workspaceFolders = (input.workspaceFolders ?? [])
@@ -407,7 +463,7 @@ export function resolveServer(input: ResolveServerInput): ServerResolution {
   if (pnp) {
     const runtime = nodeRuntime(normalizedInput)
     const resolveYarnPnp = input.resolveYarnPnp ?? defaultResolveYarnPnp
-    const script = resolveYarnPnp({
+    const script = await resolveYarnPnp({
       project: pnp,
       command: runtime.command,
       env: runtime.env,
@@ -428,11 +484,18 @@ export function resolveServer(input: ResolveServerInput): ServerResolution {
     return executableLaunch(development, normalizedInput, cwd)
   }
 
-  const globalRoot = (input.globalNodeModules ?? defaultGlobalNodeModules)()
-  if (globalRoot) {
-    const script = path.join(globalRoot, 'oxstyle', 'src-js', 'cli.js')
-    if (exists(script)) {
-      return nodeLaunch(script, normalizedInput, cwd)
+  const globalResolver = input.globalNodeModules ?? defaultGlobalNodeModules
+  const resolvedGlobalRoots = await globalResolver(normalizedInput.env ?? process.env)
+  const globalRoots =
+    typeof resolvedGlobalRoots === 'string'
+      ? [resolvedGlobalRoots]
+      : (resolvedGlobalRoots ?? [])
+  for (const root of globalRoots) {
+    for (const base of [root, path.join(root, 'node_modules')]) {
+      const script = path.join(base, 'oxstyle', 'src-js', 'cli.js')
+      if (exists(script)) {
+        return nodeLaunch(script, normalizedInput, cwd)
+      }
     }
   }
 

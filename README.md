@@ -15,7 +15,7 @@ CSS, SCSS, Sass and Less linting for VS Code, powered by the native Oxstyle lang
 
 ## Install
 
-Install the extension from the VS Code Marketplace or Open VSX. The extension ships as a single universal VSIX without a bundled server binary.
+Install the extension from the VS Code Marketplace or Open VSX. The extension ships as a single universal VSIX without a bundled server binary and requires a trusted workspace.
 
 Install a server with one of these options:
 
@@ -29,7 +29,7 @@ The extension starts a server in this order:
 2. A workspace-installed `oxstyle` package at `node_modules/oxstyle/src-js/cli.js`.
 3. A workspace `oxstyle` package resolved through Yarn PnP from `.pnp.cjs`.
 4. A sibling [`oxstyle`](https://github.com/oxstyle/oxstyle) checkout build at `../oxstyle/target/release/oxstyle` or `../oxstyle/target/debug/oxstyle`.
-5. A globally installed `oxstyle` npm package from `npm root -g`.
+5. A globally installed `oxstyle` package from npm, pnpm or bun.
 6. `oxstyle` on `PATH`.
 
 For npm packages, `oxstyle.runtime` selects the Node.js binary and `oxstyle.execArgv` adds Node.js arguments. Native executables do not need Node.js.
