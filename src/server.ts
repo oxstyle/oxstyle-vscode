@@ -6,6 +6,12 @@ import { pathToFileURL } from 'node:url'
 
 import type { Executable } from 'vscode-languageclient/node'
 
+import {
+  loadPnpApi,
+  replaceTargetFromMainToBin,
+  resolvePackageBin as resolveNodePackageBin,
+} from './packageResolution.ts'
+import { substitutePathVariables, validateSafeBinaryPath } from './pathVariables.ts'
 import { runCommand } from './runCommand.ts'
 
 /** Arguments every launched server executable or module receives. */
@@ -49,19 +55,27 @@ export type ServerResolution = ServerLaunch | ServerError
 
 type MaybePromise<T> = T | Promise<T>
 
+export type PackageBinResolver = (
+  binaryName: string,
+  searchFolders: readonly string[],
+) => MaybePromise<string | undefined>
+
 /**
  * Inputs for {@link resolveServer}.
  *
  * Defaults come from the host. Tests inject `exists`, `platform`,
- * `globalNodeModules` and `resolveYarnPnp` to exercise lookup order without
- * touching the filesystem, spawning processes or depending on the host platform.
- * `nodePath` overrides the Node executable used for JS modules.
+ * `globalNodeModules`, `packageJsonDirs`, `resolvePackageBin` and
+ * `resolveYarnPnp` to exercise lookup order without touching the filesystem,
+ * spawning processes or depending on the host platform. `nodePath` overrides
+ * the Node executable used for JS modules.
  */
 export interface ResolveServerInput {
   extensionPath?: string
   workspaceFolders?: readonly string[]
+  packageJsonDirs?: readonly string[]
   serverPath?: string | null
   runtime?: string | null
+  useExecPath?: boolean
   execArgv?: readonly string[] | null
   logLevel?: ServerLogLevel | null
   env?: NodeJS.ProcessEnv
@@ -73,6 +87,7 @@ export interface ResolveServerInput {
   globalNodeModules?: (
     env: NodeJS.ProcessEnv,
   ) => MaybePromise<string | readonly string[] | undefined>
+  resolvePackageBin?: PackageBinResolver
   resolveYarnPnp?: (context: PnpResolutionContext) => MaybePromise<string | undefined>
 }
 
@@ -107,36 +122,6 @@ export function ancestorDirectories(start: string): string[] {
   }
 }
 
-function workspaceCliPath(folder: string): string {
-  return path.join(folder, 'node_modules', 'oxstyle', 'src-js', 'cli.js')
-}
-
-export interface WorkspaceServer {
-  script: string
-  folder: string
-}
-
-/**
- * Walks each workspace folder upward and returns the first ancestor containing
- * the workspace-installed `oxstyle` CLI.
- *
- * The returned `folder` stays the original workspace folder, not the ancestor
- * holding `node_modules`, so the language server runs with the workspace as cwd.
- */
-export function findWorkspaceServer(
-  folders: readonly string[] = [],
-  exists: (candidate: string) => boolean = existsSync,
-): WorkspaceServer | undefined {
-  for (const folder of folders) {
-    if (typeof folder !== 'string' || folder.length === 0) continue
-    for (const directory of ancestorDirectories(folder)) {
-      const candidate = workspaceCliPath(directory)
-      if (exists(candidate)) return { script: candidate, folder }
-    }
-  }
-  return undefined
-}
-
 export interface YarnPnpProject {
   pnpPath: string
   loaderPath: string
@@ -145,8 +130,7 @@ export interface YarnPnpProject {
 
 export interface PnpResolutionContext {
   project: YarnPnpProject
-  command: string
-  env: NodeJS.ProcessEnv
+  extensionPath: string
 }
 
 /**
@@ -198,36 +182,88 @@ export function findDevServer(
   return undefined
 }
 
-async function resolveYarnEntry(
-  context: PnpResolutionContext,
-  cwd: string,
-): Promise<string | undefined> {
-  const output = await runCommand(
-    context.command,
-    [
-      '--require',
-      context.project.pnpPath,
-      '-e',
-      "process.stdout.write(require.resolve('oxstyle'))",
-    ],
-    {
-      cwd,
-      env: context.env,
-      timeoutMs: 10_000,
-    },
-  )
-  const entry = output?.trim()
-  return entry || undefined
+function nodeModulesBinCandidates(
+  folder: string,
+  binaryName: string,
+  platform: NodeJS.Platform,
+): string[] {
+  const basePath = path.join(folder, 'node_modules', '.bin', binaryName)
+  return platform === 'win32' ? [`${basePath}.exe`] : [basePath]
 }
 
-async function defaultResolveYarnPnp(context: PnpResolutionContext): Promise<string | undefined> {
-  const projectRoot = path.dirname(context.project.pnpPath)
-  const entry =
-    (await resolveYarnEntry(context, context.project.folder)) ??
-    (projectRoot === context.project.folder
-      ? undefined
-      : await resolveYarnEntry(context, projectRoot))
-  return entry ? path.join(path.dirname(entry), 'cli.js') : undefined
+function findNodeModulesBin(
+  folders: readonly string[],
+  binaryName: string,
+  platform: NodeJS.Platform,
+  exists: (candidate: string) => boolean,
+): string | undefined {
+  for (const folder of folders) {
+    if (typeof folder !== 'string' || folder.length === 0) continue
+    for (const candidate of nodeModulesBinCandidates(folder, binaryName, platform)) {
+      if (exists(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
+function pathExecutableNames(binaryName: string, platform: NodeJS.Platform): string[] {
+  if (platform === 'win32') {
+    return [`${binaryName}.exe`, `${binaryName}.cmd`, `${binaryName}.bat`]
+  }
+  return [binaryName]
+}
+
+function findBinaryOnPath(
+  binaryName: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  exists: (candidate: string) => boolean,
+): string | undefined {
+  const rawPath = env.PATH ?? env.Path
+  if (!rawPath) return undefined
+  const delimiter = platform === 'win32' ? ';' : ':'
+  for (const entry of rawPath.split(delimiter)) {
+    if (!entry) continue
+    for (const name of pathExecutableNames(binaryName, platform)) {
+      const candidate = path.join(entry, name)
+      if (exists(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
+function resolveBinFromMainPath(mainPath: string, binaryName: string): string | undefined {
+  try {
+    return replaceTargetFromMainToBin(mainPath, binaryName)
+  } catch {
+    // Yarn PnP archives cannot be read as ordinary files outside the project
+    // working directory, so fall back to the package layout for our CLI.
+    if (binaryName === 'oxstyle' && mainPath.endsWith(path.join('src-js', 'index.js'))) {
+      return path.join(path.dirname(mainPath), 'cli.js')
+    }
+    return undefined
+  }
+}
+
+function defaultResolveYarnPnp(context: PnpResolutionContext): string | undefined {
+  const pnpApi = loadPnpApi(context.project.pnpPath, context.extensionPath)
+  if (!pnpApi) return undefined
+
+  const roots = new Set([
+    path.resolve(context.project.folder),
+    path.resolve(path.dirname(context.project.pnpPath)),
+  ])
+  for (const root of roots) {
+    try {
+      const issuer = root.endsWith(path.sep) ? root : `${root}${path.sep}`
+      const resolvedMain = pnpApi.resolveRequest('oxstyle', issuer)
+      if (!resolvedMain) continue
+      return resolveBinFromMainPath(resolvedMain, 'oxstyle')
+    } catch {
+      // Try the next issuer root before giving up.
+    }
+  }
+  return undefined
 }
 
 let cachedGlobalNodeModules: Promise<readonly string[]> | undefined
@@ -256,11 +292,6 @@ function expandGlobalRoots(roots: readonly string[]): string[] {
   return [...expanded]
 }
 
-function defaultGlobalNodeModules(env: NodeJS.ProcessEnv): Promise<readonly string[]> {
-  cachedGlobalNodeModules ??= discoverGlobalNodeModules(env)
-  return cachedGlobalNodeModules
-}
-
 function packageManagerRootCommand(
   manager: 'npm' | 'pnpm',
   env: NodeJS.ProcessEnv,
@@ -272,6 +303,11 @@ function packageManagerRootCommand(
     }
   }
   return { command: manager, args: ['root', '-g'] }
+}
+
+function defaultGlobalNodeModules(env: NodeJS.ProcessEnv): Promise<readonly string[]> {
+  cachedGlobalNodeModules ??= discoverGlobalNodeModules(env)
+  return cachedGlobalNodeModules
 }
 
 async function discoverGlobalNodeModules(env: NodeJS.ProcessEnv): Promise<readonly string[]> {
@@ -315,6 +351,18 @@ function optionsFor(env: NodeJS.ProcessEnv, cwd: string | undefined): ServerLaun
   return cwd ? { env, cwd } : { env }
 }
 
+function prependNodeDirectory(env: NodeJS.ProcessEnv, command: string): void {
+  if (!path.isAbsolute(command)) return
+  const directory = path.dirname(command)
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'path') {
+      env[key] = `${directory}${path.delimiter}${env[key] ?? ''}`
+      return
+    }
+  }
+  env.PATH = `${directory}${path.delimiter}`
+}
+
 function executableLaunch(
   command: string,
   input: ResolveServerInput,
@@ -337,15 +385,19 @@ function executableLaunch(
 }
 
 function nodeRuntime(input: ResolveServerInput): { command: string; env: NodeJS.ProcessEnv } {
+  const useExecPath = input.useExecPath === true
   const runtime = normalizeString(input.runtime)
-  const command = runtime || input.nodePath || process.execPath
+  const command = useExecPath
+    ? (input.nodePath ?? process.execPath)
+    : (runtime || input.nodePath || 'node')
   const env = baseEnv(input)
-  if (!runtime) {
+  if (useExecPath) {
     // VS Code's extension host executable is Electron. Forking it as Node needs
     // these variables; plain Node ignores them.
     env.ELECTRON_RUN_AS_NODE = env.ELECTRON_RUN_AS_NODE ?? '1'
     env.ELECTRON_NO_ASAR = env.ELECTRON_NO_ASAR ?? '1'
   }
+  prependNodeDirectory(env, command)
   return { command, env }
 }
 
@@ -413,14 +465,12 @@ function launchConfiguredTarget(
 }
 
 function configuredLaunch(
-  configuredPath: string,
+  expanded: string,
   input: ResolveServerInput,
   cwd: string | undefined,
-  workspaceFolders: readonly string[],
+  folder: string,
   exists: (candidate: string) => boolean,
 ): ServerResolution {
-  const folder = workspaceFolders[0] ?? cwd ?? process.cwd()
-  const expanded = expandWorkspaceFolder(configuredPath, folder)
   const target = classifyConfiguredTarget(expanded, folder, exists)
   return launchConfiguredTarget(target, input, cwd)
 }
@@ -443,31 +493,58 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
   const workspaceFolders = (input.workspaceFolders ?? [])
     .filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
     .map((folder) => path.resolve(folder))
+  const packageJsonDirs = (input.packageJsonDirs ?? [])
+    .filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
+    .map((folder) => path.resolve(folder))
   const cwd = input.cwd ?? workspaceFolders[0]
+  const folder = workspaceFolders[0] ?? cwd ?? process.cwd()
+  const env = input.env ?? process.env
+  const rawRuntime = normalizeString(input.runtime)
+  const expandedRuntime = rawRuntime
+    ? substitutePathVariables(rawRuntime, folder, env)
+    : ''
+  const runtime =
+    expandedRuntime && validateSafeBinaryPath(expandedRuntime) ? expandedRuntime : null
   const normalizedInput: ResolveServerInput = {
     ...input,
-    nodePath: input.nodePath ?? process.execPath,
+    runtime,
   }
+  const extensionPath = input.extensionPath ?? process.cwd()
+  const resolvePackageBin: PackageBinResolver =
+    input.resolvePackageBin ??
+    ((binaryName, searchFolders) =>
+      resolveNodePackageBin(binaryName, searchFolders, extensionPath))
 
   const configuredPath = normalizeString(input.serverPath)
-  if (configuredPath.length > 0) {
-    return configuredLaunch(configuredPath, normalizedInput, cwd, workspaceFolders, exists)
+  const expandedConfiguredPath = configuredPath
+    ? substitutePathVariables(configuredPath, folder, env)
+    : ''
+  if (expandedConfiguredPath && validateSafeBinaryPath(expandedConfiguredPath)) {
+    return configuredLaunch(
+      expandedConfiguredPath,
+      normalizedInput,
+      cwd,
+      folder,
+      exists,
+    )
   }
 
-  const workspace = findWorkspaceServer(workspaceFolders, exists)
-  if (workspace) {
-    return nodeLaunch(workspace.script, normalizedInput, workspace.folder)
+  const workspaceBin =
+    findNodeModulesBin(workspaceFolders, 'oxstyle', platform, exists) ??
+    findNodeModulesBin(packageJsonDirs, 'oxstyle', platform, exists)
+  if (workspaceBin) {
+    return executableLaunch(workspaceBin, normalizedInput, cwd)
+  }
+
+  const workspaceScript = await resolvePackageBin('oxstyle', workspaceFolders)
+  if (workspaceScript) {
+    return nodeLaunch(workspaceScript, normalizedInput, cwd)
   }
 
   const pnp = findYarnPnpProject(workspaceFolders, exists)
   if (pnp) {
-    const runtime = nodeRuntime(normalizedInput)
     const resolveYarnPnp = input.resolveYarnPnp ?? defaultResolveYarnPnp
-    const script = await resolveYarnPnp({
-      project: pnp,
-      command: runtime.command,
-      env: runtime.env,
-    })
+    const script = await resolveYarnPnp({ project: pnp, extensionPath })
     if (script) {
       return nodeLaunch(script, normalizedInput, pnp.folder, [
         '--require',
@@ -478,28 +555,35 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
     }
   }
 
-  const extensionPath = input.extensionPath ?? process.cwd()
   const development = findDevServer(extensionPath, platform, exists)
   if (development) {
     return executableLaunch(development, normalizedInput, cwd)
   }
 
   const globalResolver = input.globalNodeModules ?? defaultGlobalNodeModules
-  const resolvedGlobalRoots = await globalResolver(normalizedInput.env ?? process.env)
+  const resolvedGlobalRoots = await globalResolver(env)
   const globalRoots =
     typeof resolvedGlobalRoots === 'string'
       ? [resolvedGlobalRoots]
       : (resolvedGlobalRoots ?? [])
-  for (const root of globalRoots) {
-    for (const base of [root, path.join(root, 'node_modules')]) {
-      const script = path.join(base, 'oxstyle', 'src-js', 'cli.js')
-      if (exists(script)) {
-        return nodeLaunch(script, normalizedInput, cwd)
-      }
-    }
+  const globalBin = findNodeModulesBin(globalRoots, 'oxstyle', platform, exists)
+  if (globalBin) {
+    return executableLaunch(globalBin, normalizedInput, cwd)
+  }
+  const globalScript = await resolvePackageBin('oxstyle', globalRoots)
+  if (globalScript) {
+    return nodeLaunch(globalScript, normalizedInput, cwd)
   }
 
-  return executableLaunch('oxstyle', normalizedInput, cwd)
+  const pathBin = findBinaryOnPath('oxstyle', env, platform, exists)
+  if (pathBin) {
+    return executableLaunch(pathBin, normalizedInput, cwd)
+  }
+
+  return {
+    error:
+      'Unable to find an oxstyle server. Install the oxstyle package in the workspace or globally, add oxstyle to PATH, or set oxstyle.serverPath.',
+  }
 }
 
 /** Drops the resolution tag and returns the fields `LanguageClient` consumes. */

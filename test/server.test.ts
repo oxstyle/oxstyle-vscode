@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import process from 'node:process'
 import { test } from 'node:test'
@@ -11,7 +13,6 @@ import {
   executableName,
   expandWorkspaceFolder,
   findDevServer,
-  findWorkspaceServer,
   findYarnPnpProject,
   isServerError,
   resolveServer,
@@ -20,7 +21,11 @@ import {
 
 const hostPlatform = process.platform
 const exe = executableName(hostPlatform)
-const pathCommand = hostPlatform === 'win32' ? '"oxstyle"' : 'oxstyle'
+const isWindowsHost = hostPlatform === 'win32'
+
+function quoted(command: string): string {
+  return isWindowsHost ? `"${command}"` : command
+}
 
 test('expands workspace folder placeholders and lists ancestor directories', () => {
   assert.equal(expandWorkspaceFolder('${workspaceFolder}/bin/oxstyle', '/repo'), '/repo/bin/oxstyle')
@@ -56,14 +61,15 @@ test('resolves a configured native executable relative to the workspace folder',
   const result = await resolveServer({
     extensionPath: path.resolve('extension'),
     workspaceFolders: [folder],
-    serverPath: '${workspaceFolder}/bin/' + exe,
+    serverPath: '${workspaceFolder}/bin/${env:OXSTYLE_BIN}',
+    env: { OXSTYLE_BIN: exe },
     logLevel: 'debug',
     platform: hostPlatform,
     exists: (candidate) => candidate === expected,
   })
   assert.ok(!isServerError(result))
   assert.equal(result.kind, 'executable')
-  assert.equal(result.command, hostPlatform === 'win32' ? `"${expected}"` : expected)
+  assert.equal(result.command, quoted(expected))
   assert.equal(result.options.shell, hostPlatform === 'win32' ? true : undefined)
   assert.deepEqual(result.args, ['--lsp'])
   assert.equal(result.options.cwd, folder)
@@ -102,6 +108,7 @@ test('resolves a configured JavaScript module with runtime and execArgv', async 
   assert.equal(result.kind, 'node')
   assert.equal(result.command, '/custom/node')
   assert.deepEqual(result.args, ['--inspect=0', '--trace-warnings', script, '--lsp'])
+  assert.equal(result.options.env.ELECTRON_RUN_AS_NODE, undefined)
 })
 
 test('reports a missing configured server path', async () => {
@@ -117,58 +124,129 @@ test('reports a missing configured server path', async () => {
   assert.match(result.error, /does not exist/)
 })
 
-test('omits OXSTYLE_LOG_LEVEL when inherited env has none configured', async () => {
+test('ignores an unsafe configured server path and falls through', async () => {
+  const folder = path.resolve('workspace')
+  const pathDir = path.resolve('bin')
+  const pathBin = path.join(pathDir, isWindowsHost ? 'oxstyle.exe' : 'oxstyle')
   const result = await resolveServer({
     extensionPath: path.resolve('extension'),
-    workspaceFolders: [],
+    workspaceFolders: [folder],
+    serverPath: 'bad & command',
+    env: { PATH: pathDir },
     platform: hostPlatform,
-    env: { OXSTYLE_LOG_LEVEL: 'warn' },
-    exists: () => false,
+    exists: (candidate) => candidate === pathBin,
     globalNodeModules: () => undefined,
   })
   assert.ok(!isServerError(result))
-  assert.equal(result.options.env.OXSTYLE_LOG_LEVEL, 'warn')
+  assert.equal(result.kind, 'executable')
+  assert.equal(result.command, quoted(pathBin))
 })
 
-test('prefers a workspace-installed oxstyle package over workspace fallbacks', async () => {
+test('resolves a workspace bin before package resolution', async () => {
   const folder = path.resolve('workspace')
-  const cli = path.join(folder, 'node_modules', 'oxstyle', 'src-js', 'cli.js')
+  const bin = path.join(
+    folder,
+    'node_modules',
+    '.bin',
+    isWindowsHost ? 'oxstyle.exe' : 'oxstyle',
+  )
   const result = await resolveServer({
     extensionPath: path.resolve('extension'),
     workspaceFolders: [folder],
     platform: hostPlatform,
-    nodePath: '/node',
-    exists: (candidate) => candidate === cli,
-    globalNodeModules: () => path.resolve('global'),
+    exists: (candidate) => candidate === bin,
+    resolvePackageBin: () => {
+      throw new Error('package resolution should not run')
+    },
+  })
+  assert.ok(!isServerError(result))
+  assert.equal(result.kind, 'executable')
+  assert.equal(result.command, quoted(bin))
+  assert.equal(result.options.cwd, folder)
+})
+
+test('searches package.json directories for workspace bins', async () => {
+  const repo = path.resolve('repo')
+  const packageDir = path.join(repo, 'packages', 'app')
+  const bin = path.join(packageDir, 'node_modules', '.bin', 'oxstyle')
+  const result = await resolveServer({
+    extensionPath: path.resolve('extension'),
+    workspaceFolders: [repo],
+    packageJsonDirs: [packageDir],
+    platform: 'linux',
+    exists: (candidate) => candidate === bin,
+    resolvePackageBin: () => {
+      throw new Error('package resolution should not run')
+    },
+  })
+  assert.ok(!isServerError(result))
+  assert.equal(result.kind, 'executable')
+  assert.equal(result.command, bin)
+  assert.equal(result.options.cwd, repo)
+})
+
+test('resolves a workspace package through package bin resolution', async () => {
+  const folder = path.resolve('workspace')
+  const script = path.join(folder, 'node_modules', 'oxstyle', 'src-js', 'cli.js')
+  const result = await resolveServer({
+    extensionPath: path.resolve('extension'),
+    workspaceFolders: [folder],
+    platform: hostPlatform,
+    env: {},
+    exists: () => false,
+    resolvePackageBin: async (binaryName, folders) => {
+      assert.equal(binaryName, 'oxstyle')
+      assert.deepEqual(folders, [folder])
+      return script
+    },
   })
   assert.ok(!isServerError(result))
   assert.equal(result.kind, 'node')
-  assert.equal(result.command, '/node')
-  assert.deepEqual(result.args, [cli, '--lsp'])
+  assert.equal(result.command, 'node')
+  assert.deepEqual(result.args, [script, '--lsp'])
   assert.equal(result.options.cwd, folder)
+  assert.equal(result.options.env.ELECTRON_RUN_AS_NODE, undefined)
+})
+
+test('uses the extension host executable when useExecPath is enabled', async () => {
+  const folder = path.resolve('workspace')
+  const script = path.join(folder, 'node_modules', 'oxstyle', 'src-js', 'cli.js')
+  const result = await resolveServer({
+    extensionPath: path.resolve('extension'),
+    workspaceFolders: [folder],
+    platform: hostPlatform,
+    env: {},
+    nodePath: '/electron',
+    useExecPath: true,
+    exists: () => false,
+    resolvePackageBin: () => script,
+  })
+  assert.ok(!isServerError(result))
+  assert.equal(result.kind, 'node')
+  assert.equal(result.command, '/electron')
   assert.equal(result.options.env.ELECTRON_RUN_AS_NODE, '1')
 })
 
 test('resolves a Yarn PnP workspace package with the PnP runtime', async () => {
   const folder = path.resolve('workspace')
+  const extensionPath = path.resolve('extension')
   const pnpPath = path.join(folder, '.pnp.cjs')
   const loaderPath = path.join(folder, '.pnp.loader.mjs')
   const script = path.join(folder, 'yarn-cache', 'oxstyle', 'src-js', 'cli.js')
-  let seenCommand: string | undefined
   const result = await resolveServer({
-    extensionPath: path.resolve('extension'),
+    extensionPath,
     workspaceFolders: [folder],
     platform: hostPlatform,
     nodePath: '/node',
     exists: (candidate) => candidate === pnpPath || candidate === loaderPath,
+    resolvePackageBin: () => undefined,
     resolveYarnPnp: async (context) => {
-      seenCommand = context.command
       assert.deepEqual(context.project, { pnpPath, loaderPath, folder })
+      assert.equal(context.extensionPath, extensionPath)
       return script
     },
   })
   assert.ok(!isServerError(result))
-  assert.equal(seenCommand, '/node')
   assert.equal(result.kind, 'node')
   assert.equal(result.command, '/node')
   assert.deepEqual(result.args, [
@@ -182,49 +260,110 @@ test('resolves a Yarn PnP workspace package with the PnP runtime', async () => {
   assert.equal(result.options.cwd, folder)
 })
 
+test('resolves a Yarn PnP package by loading the PnP API', async () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'oxstyle-pnp-'))
+  try {
+    const workspace = path.join(temp, 'workspace')
+    const extension = path.join(temp, 'extension')
+    const packageDir = path.join(temp, 'cache', 'node_modules', 'oxstyle')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(extension, { recursive: true })
+    mkdirSync(path.join(packageDir, 'src-js'), { recursive: true })
+    writeFileSync(path.join(extension, 'package.json'), '{}')
+    writeFileSync(
+      path.join(packageDir, 'package.json'),
+      JSON.stringify({ name: 'oxstyle', bin: { oxstyle: 'src-js/cli.js' } }),
+    )
+    const main = path.join(packageDir, 'src-js', 'index.js')
+    writeFileSync(main, '')
+    writeFileSync(
+      path.join(workspace, '.pnp.cjs'),
+      `module.exports = { resolveRequest(request) { return request === 'oxstyle' ? ${JSON.stringify(main)} : null } }\n`,
+    )
+    writeFileSync(path.join(workspace, '.pnp.loader.mjs'), '')
+
+    const result = await resolveServer({
+      extensionPath: extension,
+      workspaceFolders: [workspace],
+      platform: 'linux',
+      nodePath: '/node',
+      env: {},
+    })
+    assert.ok(!isServerError(result))
+    assert.equal(result.kind, 'node')
+    assert.deepEqual(result.args, [
+      '--require',
+      path.join(workspace, '.pnp.cjs'),
+      '--experimental-loader',
+      pathToFileURL(path.join(workspace, '.pnp.loader.mjs')).href,
+      path.join(packageDir, 'src-js', 'cli.js'),
+      '--lsp',
+    ])
+    assert.equal(result.options.cwd, workspace)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
 test('falls through when Yarn PnP does not resolve oxstyle', async () => {
   const folder = path.resolve('workspace')
+  const pathDir = path.resolve('bin')
+  const pathBin = path.join(pathDir, isWindowsHost ? 'oxstyle.exe' : 'oxstyle')
   const result = await resolveServer({
     extensionPath: path.resolve('extension'),
     workspaceFolders: [folder],
     platform: hostPlatform,
+    env: { PATH: pathDir },
     exists: (candidate) =>
       candidate === path.join(folder, '.pnp.cjs') ||
-      candidate === path.join(folder, '.pnp.loader.mjs'),
+      candidate === path.join(folder, '.pnp.loader.mjs') ||
+      candidate === pathBin,
+    resolvePackageBin: () => undefined,
     resolveYarnPnp: () => undefined,
     globalNodeModules: () => undefined,
   })
   assert.ok(!isServerError(result))
   assert.equal(result.kind, 'executable')
-  assert.equal(result.command, pathCommand)
-  assert.equal(result.options.shell, hostPlatform === 'win32' ? true : undefined)
+  assert.equal(result.command, quoted(pathBin))
+  assert.equal(result.options.shell, isWindowsHost ? true : undefined)
 })
 
-test('resolves a global npm package when no workspace package exists', async () => {
+test('resolves a global package through package bin resolution', async () => {
   const folder = path.resolve('workspace')
-  const globalRoot = path.resolve('npm-root')
-  const cli = path.join(globalRoot, 'oxstyle', 'src-js', 'cli.js')
+  const globalRoot = path.resolve('global-root')
+  const script = path.join(globalRoot, 'oxstyle', 'src-js', 'cli.js')
   const result = await resolveServer({
     extensionPath: path.resolve('extension'),
     workspaceFolders: [folder],
     platform: hostPlatform,
     nodePath: '/node',
-    exists: (candidate) => candidate === cli,
+    exists: () => false,
     globalNodeModules: async () => [path.resolve('other-root'), globalRoot],
+    resolvePackageBin: async (binaryName) => {
+      assert.equal(binaryName, 'oxstyle')
+      return undefined
+    },
   })
-  assert.ok(!isServerError(result))
-  assert.equal(result.kind, 'node')
-  assert.equal(result.command, '/node')
-  assert.deepEqual(result.args, [cli, '--lsp'])
-  assert.equal(result.options.cwd, folder)
-})
+  assert.ok(isServerError(result))
 
-test('finds a workspace package from a parent directory', () => {
-  const repo = path.resolve('repo')
-  const folder = path.join(repo, 'packages', 'app')
-  const cli = path.join(repo, 'node_modules', 'oxstyle', 'src-js', 'cli.js')
-  const found = findWorkspaceServer([folder], (candidate) => candidate === cli)
-  assert.deepEqual(found, { script: cli, folder })
+  const fromGlobal = await resolveServer({
+    extensionPath: path.resolve('extension'),
+    workspaceFolders: [folder],
+    platform: hostPlatform,
+    nodePath: '/node',
+    exists: () => false,
+    globalNodeModules: async () => [path.resolve('other-root'), globalRoot],
+    resolvePackageBin: async (binaryName, folders) => {
+      assert.equal(binaryName, 'oxstyle')
+      if (folders.includes(globalRoot)) return script
+      return undefined
+    },
+  })
+  assert.ok(!isServerError(fromGlobal))
+  assert.equal(fromGlobal.kind, 'node')
+  assert.equal(fromGlobal.command, '/node')
+  assert.deepEqual(fromGlobal.args, [script, '--lsp'])
+  assert.equal(fromGlobal.options.cwd, folder)
 })
 
 test('finds a Yarn PnP project from a parent directory', () => {
@@ -266,19 +405,52 @@ test('finds a development server binary in a sibling checkout', () => {
   )
 })
 
-test('falls back to oxstyle on PATH', async () => {
+test('finds oxstyle on PATH', async () => {
+  const pathDir = path.resolve('bin')
+  const expected = path.join(pathDir, isWindowsHost ? 'oxstyle.exe' : 'oxstyle')
   const result = await resolveServer({
     extensionPath: path.resolve('extension'),
     workspaceFolders: [],
     platform: hostPlatform,
-    exists: () => false,
+    env: { PATH: pathDir },
+    exists: (candidate) => candidate === expected,
     globalNodeModules: () => undefined,
   })
   assert.ok(!isServerError(result))
   assert.equal(result.kind, 'executable')
-  assert.equal(result.command, pathCommand)
-  assert.equal(result.options.shell, hostPlatform === 'win32' ? true : undefined)
+  assert.equal(result.command, quoted(expected))
+  assert.equal(result.options.shell, isWindowsHost ? true : undefined)
   assert.deepEqual(result.args, ['--lsp'])
+})
+
+test('finds a Windows cmd shim on PATH', async () => {
+  const pathDir = path.resolve('bin')
+  const expected = path.join(pathDir, 'oxstyle.cmd')
+  const result = await resolveServer({
+    extensionPath: path.resolve('extension'),
+    workspaceFolders: [],
+    platform: 'win32',
+    env: { PATH: pathDir },
+    exists: (candidate) => candidate === expected,
+    globalNodeModules: () => undefined,
+  })
+  assert.ok(!isServerError(result))
+  assert.equal(result.kind, 'executable')
+  assert.equal(result.command, `"${expected}"`)
+  assert.equal(result.options.shell, true)
+})
+
+test('reports a missing server when nothing is found', async () => {
+  const result = await resolveServer({
+    extensionPath: path.resolve('extension'),
+    workspaceFolders: [],
+    platform: hostPlatform,
+    env: {},
+    exists: () => false,
+    globalNodeModules: () => undefined,
+  })
+  assert.ok(isServerError(result))
+  assert.match(result.error, /Unable to find an oxstyle server/)
 })
 
 test('maps a launch to language client executable options', () => {
