@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import * as path from 'node:path'
 import process from 'node:process'
@@ -55,10 +55,14 @@ export type ServerResolution = ServerLaunch | ServerError
 
 type MaybePromise<T> = T | Promise<T>
 
+export type FileExists = (candidate: string) => MaybePromise<boolean>
+
 export type PackageBinResolver = (
   binaryName: string,
   searchFolders: readonly string[],
 ) => MaybePromise<string | undefined>
+
+const fileIsMissing: FileExists = () => false
 
 /**
  * Inputs for {@link resolveServer}.
@@ -83,7 +87,7 @@ export interface ResolveServerInput {
   cwd?: string
   nodePath?: string
   trusted?: boolean
-  exists?: (candidate: string) => boolean
+  exists?: FileExists
   globalNodeModules?: (
     env: NodeJS.ProcessEnv,
   ) => MaybePromise<string | readonly string[] | undefined>
@@ -140,20 +144,20 @@ export interface PnpResolutionContext {
  * The returned `folder` stays the original workspace folder so resolution and
  * the language server run with the workspace as cwd.
  */
-export function findYarnPnpProject(
+export async function findYarnPnpProject(
   folders: readonly string[] = [],
-  exists: (candidate: string) => boolean = existsSync,
-): YarnPnpProject | undefined {
+  exists: FileExists = fileIsMissing,
+): Promise<YarnPnpProject | undefined> {
   for (const folder of folders) {
     if (typeof folder !== 'string' || folder.length === 0) continue
     let foundPnp = false
     for (const directory of ancestorDirectories(folder)) {
       for (const name of ['.pnp.cjs', '.pnp.js']) {
         const pnpPath = path.join(directory, name)
-        if (!exists(pnpPath)) continue
+        if (!(await exists(pnpPath))) continue
         foundPnp = true
         const loaderPath = path.join(directory, '.pnp.loader.mjs')
-        if (exists(loaderPath)) return { pnpPath, loaderPath, folder }
+        if (await exists(loaderPath)) return { pnpPath, loaderPath, folder }
       }
       if (foundPnp) break
     }
@@ -171,13 +175,13 @@ export function devServerCandidates(extensionPath: string, platform: NodeJS.Plat
   return [path.join(core, 'target', 'release', exe), path.join(core, 'target', 'debug', exe)]
 }
 
-export function findDevServer(
+export async function findDevServer(
   extensionPath: string,
   platform: NodeJS.Platform,
-  exists: (candidate: string) => boolean = existsSync,
-): string | undefined {
+  exists: FileExists = fileIsMissing,
+): Promise<string | undefined> {
   for (const candidate of devServerCandidates(extensionPath, platform)) {
-    if (exists(candidate)) return candidate
+    if (await exists(candidate)) return candidate
   }
   return undefined
 }
@@ -191,16 +195,16 @@ function nodeModulesBinCandidates(
   return platform === 'win32' ? [`${basePath}.exe`] : [basePath]
 }
 
-function findNodeModulesBin(
+async function findNodeModulesBin(
   folders: readonly string[],
   binaryName: string,
   platform: NodeJS.Platform,
-  exists: (candidate: string) => boolean,
-): string | undefined {
+  exists: FileExists,
+): Promise<string | undefined> {
   for (const folder of folders) {
     if (typeof folder !== 'string' || folder.length === 0) continue
     for (const candidate of nodeModulesBinCandidates(folder, binaryName, platform)) {
-      if (exists(candidate)) return candidate
+      if (await exists(candidate)) return candidate
     }
   }
   return undefined
@@ -213,12 +217,12 @@ function pathExecutableNames(binaryName: string, platform: NodeJS.Platform): str
   return [binaryName]
 }
 
-function findBinaryOnPath(
+async function findBinaryOnPath(
   binaryName: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
-  exists: (candidate: string) => boolean,
-): string | undefined {
+  exists: FileExists,
+): Promise<string | undefined> {
   const rawPath = env.PATH ?? env.Path
   if (!rawPath) return undefined
   const delimiter = platform === 'win32' ? ';' : ':'
@@ -226,7 +230,7 @@ function findBinaryOnPath(
     if (!entry) continue
     for (const name of pathExecutableNames(binaryName, platform)) {
       const candidate = path.join(entry, name)
-      if (exists(candidate)) return candidate
+      if (await exists(candidate)) return candidate
     }
   }
   return undefined
@@ -428,21 +432,21 @@ type ConfiguredTarget =
   | { kind: 'executable'; path: string }
   | { kind: 'missing'; configured: string }
 
-function classifyConfiguredTarget(
+async function classifyConfiguredTarget(
   expanded: string,
   folder: string,
   platform: NodeJS.Platform,
-  exists: (candidate: string) => boolean,
-): ConfiguredTarget {
+  exists: FileExists,
+): Promise<ConfiguredTarget> {
   const resolved = path.resolve(folder, expanded)
   const isBareCommand = !/[\\/]/.test(expanded) && !path.isAbsolute(expanded)
-  if (isBareCommand && !exists(resolved)) {
+  if (isBareCommand && !(await exists(resolved))) {
     return { kind: 'command', name: expanded }
   }
-  if (!exists(resolved)) {
+  if (!(await exists(resolved))) {
     if (platform === 'win32' && !resolved.toLowerCase().endsWith('.exe')) {
       const executable = `${resolved}.exe`
-      if (exists(executable)) {
+      if (await exists(executable)) {
         return { kind: 'executable', path: executable }
       }
     }
@@ -471,15 +475,15 @@ function launchConfiguredTarget(
   }
 }
 
-function configuredLaunch(
+async function configuredLaunch(
   expanded: string,
   input: ResolveServerInput,
   cwd: string | undefined,
   folder: string,
   platform: NodeJS.Platform,
-  exists: (candidate: string) => boolean,
-): ServerResolution {
-  const target = classifyConfiguredTarget(expanded, folder, platform, exists)
+  exists: FileExists,
+): Promise<ServerResolution> {
+  const target = await classifyConfiguredTarget(expanded, folder, platform, exists)
   return launchConfiguredTarget(target, input, cwd)
 }
 
@@ -497,7 +501,7 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
   }
 
   const platform = input.platform ?? process.platform
-  const exists = input.exists ?? existsSync
+  const exists: FileExists = input.exists ?? fileIsMissing
   const workspaceFolders = (input.workspaceFolders ?? [])
     .filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
     .map((folder) => path.resolve(folder))
@@ -528,7 +532,7 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
     ? substitutePathVariables(configuredPath, folder, env)
     : ''
   if (expandedConfiguredPath && validateSafeBinaryPath(expandedConfiguredPath)) {
-    return configuredLaunch(
+    return await configuredLaunch(
       expandedConfiguredPath,
       normalizedInput,
       cwd,
@@ -539,8 +543,8 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
   }
 
   const workspaceBin =
-    findNodeModulesBin(workspaceFolders, 'oxstyle', platform, exists) ??
-    findNodeModulesBin(packageJsonDirs, 'oxstyle', platform, exists)
+    (await findNodeModulesBin(workspaceFolders, 'oxstyle', platform, exists)) ??
+    (await findNodeModulesBin(packageJsonDirs, 'oxstyle', platform, exists))
   if (workspaceBin) {
     return executableLaunch(workspaceBin, normalizedInput, cwd)
   }
@@ -550,7 +554,7 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
     return nodeLaunch(workspaceScript, normalizedInput, cwd)
   }
 
-  const pnp = findYarnPnpProject(workspaceFolders, exists)
+  const pnp = await findYarnPnpProject(workspaceFolders, exists)
   if (pnp) {
     const resolveYarnPnp = input.resolveYarnPnp ?? defaultResolveYarnPnp
     const script = await resolveYarnPnp({ project: pnp, extensionPath })
@@ -564,7 +568,7 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
     }
   }
 
-  const development = findDevServer(extensionPath, platform, exists)
+  const development = await findDevServer(extensionPath, platform, exists)
   if (development) {
     return executableLaunch(development, normalizedInput, cwd)
   }
@@ -575,7 +579,7 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
     typeof resolvedGlobalRoots === 'string'
       ? [resolvedGlobalRoots]
       : (resolvedGlobalRoots ?? [])
-  const globalBin = findNodeModulesBin(globalRoots, 'oxstyle', platform, exists)
+  const globalBin = await findNodeModulesBin(globalRoots, 'oxstyle', platform, exists)
   if (globalBin) {
     return executableLaunch(globalBin, normalizedInput, cwd)
   }
@@ -584,7 +588,7 @@ export async function resolveServer(input: ResolveServerInput): Promise<ServerRe
     return nodeLaunch(globalScript, normalizedInput, cwd)
   }
 
-  const pathBin = findBinaryOnPath('oxstyle', env, platform, exists)
+  const pathBin = await findBinaryOnPath('oxstyle', env, platform, exists)
   if (pathBin) {
     return executableLaunch(pathBin, normalizedInput, cwd)
   }
