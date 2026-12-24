@@ -263,9 +263,7 @@ function defaultResolveYarnPnp(context: PnpResolutionContext): string | undefine
       const resolvedMain = pnpApi.resolveRequest('oxstyle', issuer)
       if (!resolvedMain) continue
       return resolveBinFromMainPath(resolvedMain, 'oxstyle')
-    } catch {
-      // Try the next issuer root before giving up.
-    }
+    } catch {}
   }
   return undefined
 }
@@ -289,9 +287,7 @@ function expandGlobalRoots(roots: readonly string[]): string[] {
           expanded.add(path.join(root, entry.name))
         }
       }
-    } catch {
-      // Missing or inaccessible pnpm global roots contribute only the root itself.
-    }
+    } catch {}
   }
   return [...expanded]
 }
