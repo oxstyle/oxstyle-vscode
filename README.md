@@ -15,17 +15,24 @@ CSS, SCSS, Sass and Less linting for VS Code, powered by the native Oxstyle lang
 
 ## Install
 
-Install the extension from the VS Code Marketplace or Open VSX.
+Install the extension from the VS Code Marketplace or Open VSX. The extension ships as a single universal VSIX without a bundled server binary.
+
+Install a server with one of these options:
+
+- A workspace dependency installed with your package manager, including Yarn PnP.
+- A global npm package from `npm install -g oxstyle`.
+- A native `oxstyle` executable on `PATH`, or a local build.
 
 The extension starts a server in this order:
 
 1. `oxstyle.serverPath`, with `${workspaceFolder}` expanded.
 2. A workspace-installed `oxstyle` package at `node_modules/oxstyle/src-js/cli.js`.
-3. A bundled binary at `bin/<platform>-<arch>/oxstyle`.
+3. A workspace `oxstyle` package resolved through Yarn PnP from `.pnp.cjs`.
 4. A sibling [`oxstyle`](https://github.com/oxstyle/oxstyle) checkout build at `../oxstyle/target/release/oxstyle` or `../oxstyle/target/debug/oxstyle`.
-5. `oxstyle` on `PATH`.
+5. A globally installed `oxstyle` npm package from `npm root -g`.
+6. `oxstyle` on `PATH`.
 
-For the workspace package, `oxstyle.runtime` selects the Node.js binary and `oxstyle.execArgv` adds Node.js arguments. Native executables do not need Node.js.
+For npm packages, `oxstyle.runtime` selects the Node.js binary and `oxstyle.execArgv` adds Node.js arguments. Native executables do not need Node.js.
 
 ## Configure
 
@@ -72,14 +79,13 @@ pnpm test
 pnpm run build
 ```
 
-For local testing, clone the core [`oxstyle`](https://github.com/oxstyle/oxstyle) checkout next to this repository and build the server, then stage it and press `F5` in VS Code:
+For local testing, clone the core [`oxstyle`](https://github.com/oxstyle/oxstyle) checkout next to this repository and build the server, then press `F5` in VS Code:
 
 ```sh
 cargo build --release --bin oxstyle   # run in ../oxstyle
-pnpm run stage-server
 ```
 
-`stage-server` looks in `../oxstyle/target` by default; pass `--from /path/to/oxstyle` or set `OXSTYLE_SERVER_BINARY` to use another binary. You can also point `oxstyle.serverPath` at the core checkout's `target/debug/oxstyle` (or `oxstyle.exe` on Windows) without staging. Release packaging uses `scripts/stage-server.ts` and the targets in `.github/workflows/publish-vscode.yml`.
+The extension finds the sibling checkout at `../oxstyle/target/release/oxstyle` or `../oxstyle/target/debug/oxstyle`. Set `oxstyle.serverPath` to use another executable or CLI module.
 
 The extension uses the same native server as `oxstyle --lsp`. JavaScript and TypeScript configuration files are evaluated through Node.js when available. JavaScript plugins, custom syntax modules and processors are not executed.
 

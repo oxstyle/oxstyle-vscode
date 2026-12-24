@@ -1,7 +1,5 @@
 # Change Log
 
-<!-- Generated for the VS Code extension from napi/CHANGELOG.md by .github/scripts/sync-cargo-version.mjs. Do not edit manually. -->
-
 ## 0.3.0
 
 ### Minor Changes

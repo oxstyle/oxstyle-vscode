@@ -104,7 +104,6 @@ function createClient(): LanguageClient {
     logLevel: parseLogLevel(settings.get('logLevel', 'info')),
     env: process.env,
     platform: process.platform,
-    arch: process.arch,
   })
   if (isServerError(launch)) throw new Error(launch.error)
 
