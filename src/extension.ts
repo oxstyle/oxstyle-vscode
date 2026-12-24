@@ -12,6 +12,7 @@ import {
   COMMAND_RESTART,
   COMMAND_SHOW_OUTPUT,
   DEFAULT_VALIDATE,
+  LOCKFILE_WATCH_PATTERN,
   WATCH_PATTERNS,
   documentSelector,
   languageSelector,
@@ -24,6 +25,7 @@ import {
   toLanguageClientServerOptions,
   type ServerLogLevel,
 } from './server.ts'
+import { getShellEnv } from './shellEnv.ts'
 
 type ClientPhase = 'idle' | 'stopped' | 'starting' | 'running' | 'start-failed'
 type RecreateReason = 'settings' | 'failed-start'
@@ -58,6 +60,7 @@ let activated = false
 const documentStatuses = new Map<string, number>()
 const disposables: vscode.Disposable[] = []
 let restartSnapshot: RestartSettings | undefined
+let lockfileRestartTimer: ReturnType<typeof setTimeout> | undefined
 
 function configuration(scope?: vscode.ConfigurationScope | null): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration(SETTINGS_SECTION, scope)
@@ -90,20 +93,22 @@ function workspaceFolderPaths(): string[] {
   return (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath)
 }
 
-function createClient(): LanguageClient {
+async function createClient(): Promise<LanguageClient> {
   if (!extensionContext) throw new Error('oxstyle extension is not activated')
   if (!outputChannel) throw new Error('oxstyle output channel is unavailable')
 
   const settings = configuration()
-  const launch = resolveServer({
+  const shellEnv = await getShellEnv(process.env)
+  const launch = await resolveServer({
     extensionPath: extensionContext.extensionPath,
     workspaceFolders: workspaceFolderPaths(),
     serverPath: settings.get<string>('serverPath', ''),
     runtime: settings.get<string | null>('runtime', null),
     execArgv: settings.get<string[] | null>('execArgv', null),
     logLevel: parseLogLevel(settings.get('logLevel', 'info')),
-    env: process.env,
+    env: shellEnv,
     platform: process.platform,
+    trusted: vscode.workspace.isTrusted,
   })
   if (isServerError(launch)) throw new Error(launch.error)
 
@@ -156,11 +161,11 @@ async function startClient(): Promise<void> {
     await disposeClient()
     lifecycle = { phase: 'idle', recreateFor: null }
   }
-  if (!client) {
-    client = createClient()
-    registerClientHandlers(client)
-  }
   try {
+    if (!client) {
+      client = await createClient()
+      registerClientHandlers(client)
+    }
     await client.start()
     lifecycle = { phase: 'running', recreateFor: null }
   } catch (error) {
@@ -460,6 +465,27 @@ function registerConfigurationHandlers(): void {
     vscode.workspace.onDidCloseTextDocument((document) => {
       documentStatuses.delete(document.uri.toString())
       updateLanguageStatus()
+    }),
+  )
+
+  const lockfileWatcher = vscode.workspace.createFileSystemWatcher(LOCKFILE_WATCH_PATTERN)
+  const scheduleLockfileRestart = (): void => {
+    if (lockfileRestartTimer) clearTimeout(lockfileRestartTimer)
+    lockfileRestartTimer = setTimeout(() => {
+      lockfileRestartTimer = undefined
+      void restartClient()
+    }, 1_000)
+  }
+  lockfileWatcher.onDidChange(scheduleLockfileRestart)
+  lockfileWatcher.onDidCreate(scheduleLockfileRestart)
+  lockfileWatcher.onDidDelete(scheduleLockfileRestart)
+  disposables.push(
+    lockfileWatcher,
+    new vscode.Disposable(() => {
+      if (lockfileRestartTimer) {
+        clearTimeout(lockfileRestartTimer)
+        lockfileRestartTimer = undefined
+      }
     }),
   )
 }

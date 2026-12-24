@@ -18,6 +18,12 @@
   "engines": {
     "vscode": "^1.91.0"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "oxstyle requires workspace trust because it launches a language server installed in the workspace."
+    }
+  },
   "extensionKind": [
     "workspace"
   ],
@@ -85,7 +91,7 @@
             "null"
           ],
           "default": null,
-          "markdownDescription": "The location of the Node.js binary used when launching an npm-installed `oxstyle` package from the workspace, Yarn PnP or a global install. The native oxstyle binary does not require Node.js."
+          "markdownDescription": "The location of the Node.js binary used when launching an installed `oxstyle` package from the workspace, Yarn PnP or a global install. The native oxstyle binary does not require Node.js."
         },
         "oxstyle.execArgv": {
           "scope": "machine-overridable",
@@ -101,13 +107,13 @@
             }
           ],
           "default": null,
-          "markdownDescription": "Additional Node.js arguments used when launching an npm-installed `oxstyle` package."
+          "markdownDescription": "Additional Node.js arguments used when launching an installed `oxstyle` package."
         },
         "oxstyle.serverPath": {
           "scope": "machine-overridable",
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to an `oxstyle` executable or CLI module. When empty, the extension uses a workspace-installed `oxstyle` package, a Yarn PnP package, a checkout build, a global `oxstyle` npm package, or `oxstyle` on `PATH`."
+          "markdownDescription": "Path to an `oxstyle` executable or CLI module. When empty, the extension uses a workspace-installed `oxstyle` package, a Yarn PnP package, a checkout build, a global `oxstyle` package, or `oxstyle` on `PATH`."
         },
         "oxstyle.codeAction.disableRuleComment": {
           "scope": "resource",

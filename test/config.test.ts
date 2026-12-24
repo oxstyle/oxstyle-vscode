@@ -11,6 +11,7 @@ import {
   COMMAND_LINT_WORKSPACE_FOLDER,
   COMMAND_RESTART,
   COMMAND_SHOW_OUTPUT,
+  LOCKFILE_WATCH_PATTERN,
   WATCH_PATTERNS,
   documentSelector,
   languageSelector,
@@ -21,6 +22,7 @@ test('contributes only oxstyle settings, commands and problem matchers', () => {
   const pkg = JSON.parse(
     readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'),
   ) as {
+    capabilities?: { untrustedWorkspaces?: { supported?: boolean } }
     contributes: {
       configuration: { properties: Record<string, { type?: unknown; default?: unknown }> }
       commands: Array<{ command: string }>
@@ -29,6 +31,7 @@ test('contributes only oxstyle settings, commands and problem matchers', () => {
       problemMatchers: Array<{ name: string; owner: string; source: string; pattern: string }>
     }
   }
+  assert.equal(pkg.capabilities?.untrustedWorkspaces?.supported, false)
   const properties = Object.keys(pkg.contributes.configuration.properties)
   assert.ok(properties.length > 0)
   for (const key of properties) assert.match(key, /^oxstyle\./)
@@ -69,6 +72,7 @@ test('defines oxstyle command ids and watched files', () => {
   assert.ok(WATCH_PATTERNS.some((pattern) => pattern.includes('.stylelintignore')))
   assert.ok(!WATCH_PATTERNS.some((pattern) => pattern.includes('.stylelintrc')))
   assert.ok(!WATCH_PATTERNS.some((pattern) => pattern.includes('stylelint.config')))
+  assert.ok(LOCKFILE_WATCH_PATTERN.includes('pnpm-lock.yaml'))
 })
 
 test('builds document and language selectors', () => {
